@@ -1,0 +1,96 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: solidarytech-slo-rules
+  namespace: monitoring
+spec:
+  groups:
+    - name: solidarytech.slo.donation-service
+      interval: 30s
+      rules:
+        # Availability SLI (non-5xx / total) for donation-service Hot Path
+        - record: sli:donation_service:availability:ratio_rate5m
+          expr: |
+            1 - (
+              (
+                sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER",http_response_status_code=~"5.."}[5m]))
+                or
+                sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER",http_status_code=~"5.."}[5m]))
+                or
+                vector(0)
+              )
+              /
+              sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER"}[5m]))
+            )
+        - record: sli:donation_service:availability:ratio_rate30m
+          expr: |
+            1 - (
+              (
+                sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER",http_response_status_code=~"5.."}[30m]))
+                or
+                sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER",http_status_code=~"5.."}[30m]))
+                or
+                vector(0)
+              )
+              /
+              sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER"}[30m]))
+            )
+        - record: sli:donation_service:availability:ratio_rate1h
+          expr: |
+            1 - (
+              (
+                sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER",http_response_status_code=~"5.."}[1h]))
+                or
+                sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER",http_status_code=~"5.."}[1h]))
+                or
+                vector(0)
+              )
+              /
+              sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER"}[1h]))
+            )
+        - record: sli:donation_service:availability:ratio_rate6h
+          expr: |
+            1 - (
+              (
+                sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER",http_response_status_code=~"5.."}[6h]))
+                or
+                sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER",http_status_code=~"5.."}[6h]))
+                or
+                vector(0)
+              )
+              /
+              sum(rate(traces_span_metrics_calls_total{service_name="donation-service",span_kind="SPAN_KIND_SERVER"}[6h]))
+            )
+
+        # Latency SLI (requests <= 300ms / total) using explicit OTel spanmetrics bucket
+        - record: sli:donation_service:latency_300ms:ratio_rate5m
+          expr: |
+            sum(rate(traces_span_metrics_duration_milliseconds_bucket{service_name="donation-service",span_kind="SPAN_KIND_SERVER",le="300"}[5m]))
+            /
+            sum(rate(traces_span_metrics_duration_milliseconds_count{service_name="donation-service",span_kind="SPAN_KIND_SERVER"}[5m]))
+        - record: sli:donation_service:latency_300ms:ratio_rate30m
+          expr: |
+            sum(rate(traces_span_metrics_duration_milliseconds_bucket{service_name="donation-service",span_kind="SPAN_KIND_SERVER",le="300"}[30m]))
+            /
+            sum(rate(traces_span_metrics_duration_milliseconds_count{service_name="donation-service",span_kind="SPAN_KIND_SERVER"}[30m]))
+        - record: sli:donation_service:latency_300ms:ratio_rate1h
+          expr: |
+            sum(rate(traces_span_metrics_duration_milliseconds_bucket{service_name="donation-service",span_kind="SPAN_KIND_SERVER",le="300"}[1h]))
+            /
+            sum(rate(traces_span_metrics_duration_milliseconds_count{service_name="donation-service",span_kind="SPAN_KIND_SERVER"}[1h]))
+
+        # Burn rates against 99.9% availability SLO (error budget = 0.001)
+        - record: slo:donation_service:availability:burn_rate_5m
+          expr: (1 - sli:donation_service:availability:ratio_rate5m) / 0.001
+        - record: slo:donation_service:availability:burn_rate_30m
+          expr: (1 - sli:donation_service:availability:ratio_rate30m) / 0.001
+        - record: slo:donation_service:availability:burn_rate_1h
+          expr: (1 - sli:donation_service:availability:ratio_rate1h) / 0.001
+        - record: slo:donation_service:availability:burn_rate_6h
+          expr: (1 - sli:donation_service:availability:ratio_rate6h) / 0.001
+
+        # Remaining error budgets evaluated over the 24h Prometheus retention window
+        - record: slo:donation_service:availability:error_budget_remaining
+          expr: 1 - ((1 - avg_over_time(sli:donation_service:availability:ratio_rate1h[24h])) / 0.001)
+        - record: slo:donation_service:latency:error_budget_remaining
+          expr: 1 - ((1 - avg_over_time(sli:donation_service:latency_300ms:ratio_rate1h[24h])) / 0.01)

@@ -1,0 +1,209 @@
+x-otel: &otel
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_METRICS_EXPORTER: none
+  OTEL_LOGS_EXPORTER: otlp
+  OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED: "true"
+
+services:
+  ngo-service:
+    build: ./ngo-service
+    ports:
+      - "8081:8081"
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: ngo-service
+      PORT: "8081"
+      DATABASE_URL: postgres://user:password@ngo-postgres:5432/ngo_db
+    depends_on:
+      ngo-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8081/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  donation-service:
+    build: ./donation-service
+    ports:
+      - "8082:8082"
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: donation-service
+      PORT: "8082"
+      DATABASE_URL: postgres://user:password@donation-postgres:5432/donation_db
+      AWS_REGION: us-east-1
+      AWS_SQS_URL: ${AWS_SQS_URL:-}
+    depends_on:
+      donation-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8082/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  volunteer-service:
+    build: ./volunteer-service
+    ports:
+      - "8083:8083"
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: volunteer-service
+      PORT: "8083"
+      AWS_REGION: us-east-1
+      AWS_DYNAMODB_TABLE: SolidaryTechVolunteers
+      AWS_ENDPOINT_URL: http://dynamodb-local:8000
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+    depends_on:
+      - dynamodb-local
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8083/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ngo-postgres:
+    image: docker.io/postgres:16-alpine
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: ngo_db
+    volumes:
+      - ngo_postgres_data:/var/lib/postgresql/data
+      - ./ngo-service/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  donation-postgres:
+    image: docker.io/postgres:16-alpine
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: donation_db
+    volumes:
+      - donation_postgres_data:/var/lib/postgresql/data
+      - ./donation-service/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  dynamodb-local:
+    image: docker.io/amazon/dynamodb-local:2.5.4
+    ports:
+      - "8000:8000"
+
+  otel-collector:
+    image: docker.io/otel/opentelemetry-collector-contrib:0.130.0
+    command: ["--config=env:OTEL_COLLECTOR_CONFIG"]
+    environment:
+      OTEL_COLLECTOR_CONFIG: |
+        receivers:
+          otlp:
+            protocols:
+              http:
+                endpoint: 0.0.0.0:4318
+        processors:
+          batch: {}
+          resource/local:
+            attributes:
+              - {key: k8s.namespace.name, value: solidarytech-local, action: insert}
+        connectors:
+          spanmetrics:
+            histogram:
+              explicit:
+                buckets: [50ms, 100ms, 200ms, 300ms, 500ms, 1s, 2.5s, 5s]
+            dimensions:
+              - name: http.response.status_code
+              - name: http.status_code
+        exporters:
+          otlp/jaeger:
+            endpoint: jaeger:4317
+            tls:
+              insecure: true
+          otlphttp/loki:
+            endpoint: http://loki:3100/otlp
+          prometheus:
+            endpoint: 0.0.0.0:8889
+            resource_to_telemetry_conversion:
+              enabled: true
+        service:
+          pipelines:
+            traces:
+              receivers: [otlp]
+              processors: [batch]
+              exporters: [spanmetrics, otlp/jaeger]
+            metrics:
+              receivers: [spanmetrics]
+              exporters: [prometheus]
+            logs:
+              receivers: [otlp]
+              processors: [resource/local, batch]
+              exporters: [otlphttp/loki]
+    ports:
+      - "4318:4318"
+
+  jaeger:
+    image: docker.io/jaegertracing/all-in-one:1.62.0
+    ports:
+      - "16686:16686"
+
+  loki:
+    image: docker.io/grafana/loki:3.5.3
+
+  prometheus:
+    image: docker.io/prom/prometheus:v3.5.0
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        sed -n '/^spec:/,$$p' /alerts/alerts.yaml | sed '1d;s/^  //' > /prometheus-config/alerts.yml
+        sed -n '/^spec:/,$$p' /alerts/slo-rules.yaml | sed '1d;s/^  //' > /prometheus-config/slo-rules.yml
+        printf '%s\n' \
+          'global: {scrape_interval: 5s, evaluation_interval: 5s}' \
+          'rule_files: [/prometheus-config/alerts.yml, /prometheus-config/slo-rules.yml]' \
+          'scrape_configs:' \
+          '  - job_name: otel-collector' \
+          '    static_configs: [{targets: ["otel-collector:8889"]}]' \
+          > /prometheus-config/prometheus.yml
+        exec /bin/prometheus --config.file=/prometheus-config/prometheus.yml
+    volumes:
+      - ./k8s/observability/alerts.yaml:/alerts/alerts.yaml:ro,z
+      - ./k8s/observability/slo-rules.yaml:/alerts/slo-rules.yaml:ro,z
+      - prometheus_config:/prometheus-config
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: docker.io/grafana/grafana:12.1.0
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mkdir -p /etc/grafana/provisioning-local/datasources /etc/grafana/provisioning-local/dashboards
+        printf '%s\n' 'apiVersion: 1' 'datasources:' \
+          '  - {name: Prometheus, uid: prometheus, type: prometheus, access: proxy, url: "http://prometheus:9090", isDefault: true}' \
+          '  - {name: Loki, uid: loki, type: loki, access: proxy, url: "http://loki:3100"}' \
+          > /etc/grafana/provisioning-local/datasources/ds.yml
+        printf '%s\n' 'apiVersion: 1' 'providers:' \
+          '  - {name: solidarytech, type: file, options: {path: /var/lib/grafana/dashboards}}' \
+          > /etc/grafana/provisioning-local/dashboards/db.yml
+        exec /run.sh
+    environment:
+      GF_PATHS_PROVISIONING: /etc/grafana/provisioning-local
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./k8s/observability/dashboards:/var/lib/grafana/dashboards:ro,z
+    ports:
+      - "3000:3000"
+
+volumes:
+  ngo_postgres_data:
+  donation_postgres_data:
+  prometheus_config:

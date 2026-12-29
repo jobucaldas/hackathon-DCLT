@@ -1,0 +1,28 @@
+name: Deploy Demo Environment
+
+on:
+  # checkov:skip=CKV_GHA_7:Constrained input selects the protected GitHub environment and matching Terraform tfvars file.
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "The environment to deploy"
+        required: false
+        default: "prod"
+        type: choice
+        options:
+          - prod
+          - dr
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+jobs:
+  infra:
+    name: Terraform Apply infra ${{ inputs.environment || 'prod' }}
+    uses: ./.github/workflows/tf-apply.yaml
+    with:
+      deployment: infra
+      environment: ${{ inputs.environment || 'prod' }}
+    secrets: inherit

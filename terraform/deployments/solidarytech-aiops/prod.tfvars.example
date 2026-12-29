@@ -1,0 +1,10 @@
+newrelic_account_id         = 1234567
+newrelic_region             = "US"
+policy_name                 = "SolidaryTech - AIOps Predictive"
+app_name                    = "donation-service"
+error_budget_burn_threshold = 2.0
+
+# Set sensitive values via environment variables before plan/apply:
+# export TF_VAR_newrelic_api_key='NRAK-...'
+# export TF_VAR_jsm_webhook_url='https://...'
+# export TF_VAR_discord_webhook_url='https://discord.com/api/webhooks/...'

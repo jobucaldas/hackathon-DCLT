@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: donation-service-config
+data:
+  PORT: "8082"
+  AWS_REGION: "us-east-1"
+  AWS_SQS_URL: ""
+  OTEL_SERVICE_NAME: "donation-service"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.monitoring.svc.cluster.local:4318"
+  OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf"

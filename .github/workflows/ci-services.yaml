@@ -1,0 +1,354 @@
+name: Services CI
+
+on:
+  pull_request:
+    branches:
+      - main
+      - t5
+    paths:
+      - 'ngo-service/**'
+      - 'donation-service/**'
+      - 'volunteer-service/**'
+      - '.github/workflows/ci-services.yaml'
+  push:
+    branches:
+      - main
+      - t5
+    paths:
+      - 'ngo-service/**'
+      - 'donation-service/**'
+      - 'volunteer-service/**'
+      - '.github/workflows/ci-services.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  security-events: write
+
+jobs:
+  donation-service:
+    name: Donation Service (Go)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache-dependency-path: donation-service/go.sum
+
+      - name: Build
+        working-directory: donation-service
+        run: go build ./...
+
+      - name: Test
+        working-directory: donation-service
+        run: go test -race -coverprofile=coverage.out ./...
+
+      - name: Lint (golangci-lint)
+        uses: ./.github/actions/golint
+        with:
+          working-directory: donation-service
+          report-file: golangci-lint-donation.sarif
+
+      - name: Run govulncheck
+        continue-on-error: true
+        working-directory: donation-service
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+      - name: Run gosec
+        working-directory: donation-service
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          gosec -severity high -confidence medium ./...
+
+      - name: Lint Dockerfile (hadolint)
+        uses: ./.github/actions/hadolint
+        with:
+          dockerfile: donation-service/Dockerfile
+          report-file: hadolint-donation-service.sarif
+
+      - name: Trivy FS Scan (HIGH,CRITICAL to SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: donation-service
+          severity: HIGH,CRITICAL
+          format: sarif
+          output: trivy-fs-donation.sarif
+          exit-code: '0'
+
+      - name: Upload Trivy FS SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4.39.3
+        with:
+          sarif_file: trivy-fs-donation.sarif
+          category: trivy-fs-donation-service
+
+      - name: Trivy FS Fail on CRITICAL
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: donation-service
+          severity: CRITICAL
+          format: table
+          exit-code: '1'
+          ignore-unfixed: false
+
+      - name: Build Docker image
+        run: docker build -t "donation-service:${{ github.sha }}" donation-service
+
+      - name: Trivy Image Scan (HIGH,CRITICAL to SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: donation-service:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          format: sarif
+          output: trivy-image-donation.sarif
+          exit-code: '0'
+
+      - name: Upload Trivy Image SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4.39.3
+        with:
+          sarif_file: trivy-image-donation.sarif
+          category: trivy-image-donation-service
+
+      - name: Trivy Image Fail on CRITICAL
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: donation-service:${{ github.sha }}
+          severity: CRITICAL
+          format: table
+          exit-code: '1'
+          ignore-unfixed: false
+
+      - name: Configure AWS credentials
+        if: github.event_name == 'push' && github.ref == 'refs/heads/t5'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr
+        if: github.event_name == 'push' && github.ref == 'refs/heads/t5'
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push image to ECR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/t5'
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          IMAGE="${REGISTRY}/donation-service:${GITHUB_SHA}"
+          docker tag "donation-service:${GITHUB_SHA}" "$IMAGE"
+          docker push "$IMAGE"
+
+      - name: Open GitOps PR for donation-service
+        if: github.event_name == 'push' && github.ref == 'refs/heads/t5'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SERVICE: donation-service
+        run: |
+          IMAGE="${REGISTRY}/${SERVICE}:${GITHUB_SHA}"
+          export IMAGE SERVICE
+          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 && sudo chmod +x /usr/local/bin/yq
+          MANIFEST="k8s/app/${SERVICE}/deployment.yaml"
+          yq -i '(.spec.template.spec.containers[] | select(.name == env(SERVICE)) | .image) = env(IMAGE)' "$MANIFEST"
+
+          if git diff --quiet -- "$MANIFEST"; then
+            echo "No manifest change for ${SERVICE}"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          BRANCH="chore/bump-${SERVICE}-${GITHUB_SHA}"
+          git checkout -b "$BRANCH"
+          git add "$MANIFEST"
+          git commit -m "chore(${SERVICE}): update image to ${GITHUB_SHA}"
+          git push origin "$BRANCH"
+          gh pr create \
+            --base "${{ github.ref_name }}" \
+            --head "$BRANCH" \
+            --title "chore(${SERVICE}): update image to ${GITHUB_SHA}" \
+            --body "Automated GitOps image bump for \`${SERVICE}\` from commit \`${GITHUB_SHA}\`." \
+            || echo "PR already exists"
+
+  python-services:
+    name: ${{ matrix.service }} (Python)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - ngo-service
+          - volunteer-service
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: ${{ matrix.service }}/requirements.txt
+
+      - name: Install dependencies
+        working-directory: ${{ matrix.service }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest pip-audit bandit
+
+      - name: Run pytest
+        working-directory: ${{ matrix.service }}
+        run: |
+          pytest || {
+            rc=$?
+            if [ "$rc" -eq 5 ]; then
+              echo "No tests collected for ${{ matrix.service }} yet."
+              exit 0
+            fi
+            exit "$rc"
+          }
+
+      - name: Lint (flake8)
+        uses: ./.github/actions/flake8
+        with:
+          python-version: '3.12'
+          working-directory: ${{ matrix.service }}
+
+      - name: Run pip-audit
+        continue-on-error: true
+        working-directory: ${{ matrix.service }}
+        run: pip-audit -r requirements.txt
+
+      - name: Run bandit
+        working-directory: ${{ matrix.service }}
+        run: bandit -r . -x ./tests -lll
+
+      - name: Lint Dockerfile (hadolint)
+        uses: ./.github/actions/hadolint
+        with:
+          dockerfile: ${{ matrix.service }}/Dockerfile
+          report-file: hadolint-${{ matrix.service }}.sarif
+
+      - name: Trivy FS Scan (HIGH,CRITICAL to SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: ${{ matrix.service }}
+          severity: HIGH,CRITICAL
+          format: sarif
+          output: trivy-fs-${{ matrix.service }}.sarif
+          exit-code: '0'
+
+      - name: Upload Trivy FS SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4.39.3
+        with:
+          sarif_file: trivy-fs-${{ matrix.service }}.sarif
+          category: trivy-fs-${{ matrix.service }}
+
+      - name: Trivy FS Fail on CRITICAL
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: ${{ matrix.service }}
+          severity: CRITICAL
+          format: table
+          exit-code: '1'
+          ignore-unfixed: false
+
+      - name: Build Docker image
+        run: docker build -t "${{ matrix.service }}:${{ github.sha }}" "${{ matrix.service }}"
+
+      - name: Trivy Image Scan (HIGH,CRITICAL to SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ matrix.service }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          format: sarif
+          output: trivy-image-${{ matrix.service }}.sarif
+          exit-code: '0'
+
+      - name: Upload Trivy Image SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4.39.3
+        with:
+          sarif_file: trivy-image-${{ matrix.service }}.sarif
+          category: trivy-image-${{ matrix.service }}
+
+      - name: Trivy Image Fail on CRITICAL
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ matrix.service }}:${{ github.sha }}
+          severity: CRITICAL
+          format: table
+          exit-code: '1'
+          ignore-unfixed: false
+
+      - name: Configure AWS credentials
+        if: github.event_name == 'push' && github.ref == 'refs/heads/t5'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr
+        if: github.event_name == 'push' && github.ref == 'refs/heads/t5'
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push image to ECR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/t5'
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          IMAGE="${REGISTRY}/${SERVICE}:${GITHUB_SHA}"
+          docker tag "${SERVICE}:${GITHUB_SHA}" "$IMAGE"
+          docker push "$IMAGE"
+
+      - name: Open GitOps PR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/t5'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          IMAGE="${REGISTRY}/${SERVICE}:${GITHUB_SHA}"
+          export IMAGE SERVICE
+          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 && sudo chmod +x /usr/local/bin/yq
+          MANIFEST="k8s/app/${SERVICE}/deployment.yaml"
+          yq -i '(.spec.template.spec.containers[] | select(.name == env(SERVICE)) | .image) = env(IMAGE)' "$MANIFEST"
+
+          if git diff --quiet -- "$MANIFEST"; then
+            echo "No manifest change for ${SERVICE}"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          BRANCH="chore/bump-${SERVICE}-${GITHUB_SHA}"
+          git checkout -b "$BRANCH"
+          git add "$MANIFEST"
+          git commit -m "chore(${SERVICE}): update image to ${GITHUB_SHA}"
+          git push origin "$BRANCH"
+          gh pr create \
+            --base "${{ github.ref_name }}" \
+            --head "$BRANCH" \
+            --title "chore(${SERVICE}): update image to ${GITHUB_SHA}" \
+            --body "Automated GitOps image bump for \`${SERVICE}\` from commit \`${GITHUB_SHA}\`." \
+            || echo "PR already exists"

@@ -1,0 +1,67 @@
+name: Simulate Donation Failure
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NAMESPACE: solidarytech-donation
+  DB_INSTANCE: solidarytech-prod-donation-service-db
+  DURATION: "1200"
+
+jobs:
+  simulate:
+    name: Stop the donation database and send load
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Stop the donation database
+        shell: bash
+        run: |
+          echo "FAULT_START_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+          aws rds stop-db-instance --db-instance-identifier "$DB_INSTANCE" > /dev/null || true
+
+      - name: Send load to POST /donations
+        shell: bash
+        run: |
+          aws eks update-kubeconfig --region "${{ vars.AWS_REGION }}" --name solidarytech-prod-eks
+          pod="failure-load-${{ github.run_id }}"
+          trap 'kubectl delete pod "$pod" -n "$NAMESPACE" --ignore-not-found --wait=false' EXIT
+          kubectl run "$pod" -n "$NAMESPACE" --image=curlimages/curl:8.11.1 --restart=Never --command -- sleep $((DURATION + 300))
+          kubectl wait "pod/$pod" -n "$NAMESPACE" --for=condition=Ready --timeout=180s
+          cat > "$RUNNER_TEMP/load.sh" <<'SCRIPT'
+          END=$(( $(date +%s) + DURATION ))
+          worker() {
+            while [ "$(date +%s)" -lt "$END" ]; do
+              curl -s -m 150 -o /dev/null -w "%{http_code}\n" \
+                -X POST http://donation-service.solidarytech-donation.svc.cluster.local:8082/donations \
+                -H "Content-Type: application/json" \
+                -d '{"ngo_id":1,"amount":10.0,"donor_name":"chaos-test"}'
+              sleep 0.2
+            done
+          }
+          {
+            for _ in $(seq 1 20); do worker & done
+            wait
+          } | sort | uniq -c
+          SCRIPT
+          counts=$({ printf 'DURATION=%s\n' "$DURATION"; cat "$RUNNER_TEMP/load.sh"; } | kubectl exec -i "$pod" -n "$NAMESPACE" -- sh)
+          {
+            echo "### Simulacao de falha - donation-service"
+            echo ""
+            echo "Inicio da falha (UTC): \`${FAULT_START_UTC}\`"
+            echo "Alvo: \`POST http://donation-service.solidarytech-donation.svc.cluster.local:8082/donations\`"
+            echo "Alertas esperados: \`DonationAvailabilityFastBurn\` / \`ServiceHighErrorRate\`"
+            echo ""
+            echo "Respostas de POST /donations por codigo HTTP (000 = sem resposta em 150 s):"
+            echo '```text'
+            echo "$counts"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

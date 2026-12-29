@@ -1,0 +1,85 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: solidarytech-alerts
+  namespace: monitoring
+spec:
+  groups:
+    - name: solidarytech
+      rules:
+        - alert: DonationAvailabilityFastBurn
+          expr: |
+            slo:donation_service:availability:burn_rate_5m > 14.4
+            and
+            slo:donation_service:availability:burn_rate_1h > 14.4
+          for: 2m
+          labels:
+            severity: critical
+            service_name: donation-service
+            slo: availability
+          annotations:
+            summary: "donation-service consumindo error budget rapidamente (burn rate > 14.4x)"
+            description: "Burn rate atual (5m): {{ $value | humanize }}x acima do orcamento do SLO 99.9%."
+        - alert: DonationAvailabilitySlowBurn
+          expr: |
+            slo:donation_service:availability:burn_rate_30m > 6
+            and
+            slo:donation_service:availability:burn_rate_6h > 6
+          for: 15m
+          labels:
+            severity: warning
+            service_name: donation-service
+            slo: availability
+          annotations:
+            summary: "donation-service consumindo error budget continuamente (burn rate > 6x)"
+            description: "Burn rate atual (30m): {{ $value | humanize }}x acima do orcamento do SLO 99.9%."
+        - alert: DonationLatencySLOBreach
+          expr: |
+            histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="donation-service",span_kind="SPAN_KIND_SERVER"}[5m]))) > 300
+          for: 5m
+          labels:
+            severity: warning
+            service_name: donation-service
+            slo: latency
+          annotations:
+            summary: "donation-service com latencia p95 acima de 300ms"
+            description: "p95 atual: {{ $value | humanize }} ms (SLO <= 300ms)."
+        - alert: ServiceHighErrorRate
+          expr: |
+            (
+              sum by (service_name) (rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER",http_response_status_code=~"5.."}[5m]))
+              or
+              sum by (service_name) (rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER",http_status_code=~"5.."}[5m]))
+            )
+            /
+            sum by (service_name) (rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER"}[5m]))
+            > 0.05
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.service_name }} com mais de 5% de erros 5xx"
+            description: "Taxa de erro atual: {{ $value | humanizePercentage }}"
+        - alert: ServiceHighLatency
+          expr: |
+            histogram_quantile(0.95, sum by (service_name, le) (rate(traces_span_metrics_duration_milliseconds_bucket{span_kind="SPAN_KIND_SERVER"}[5m]))) > 1000
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.service_name }} com p95 acima de 1s"
+            description: "p95 atual: {{ $value | humanize }} ms"
+        - alert: PodRestartingFrequently
+          expr: increase(kube_pod_container_status_restarts_total{namespace=~"solidarytech-.*"}[15m]) > 3
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} reiniciou mais de 3 vezes em 15m"
+        - alert: PodNotReady
+          expr: sum by (namespace, pod) (kube_pod_status_ready{namespace=~"solidarytech-.*",condition="false"}) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} nao esta Ready ha 5 minutos"
