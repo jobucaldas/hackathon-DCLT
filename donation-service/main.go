@@ -178,7 +178,7 @@ func (a *App) DonationHandler(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"error":"Erro interno"}`))
 			return
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 
 		donations := []Donation{}
 		for rows.Next() {
