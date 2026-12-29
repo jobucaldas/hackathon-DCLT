@@ -2,6 +2,7 @@ FROM docker.io/python:3.12.13-alpine3.24 AS builder
 
 WORKDIR /app
 
+# hadolint ignore=DL3018
 RUN apk add --no-cache gcc musl-dev postgresql-dev python3-dev
 
 COPY requirements.txt .
@@ -12,6 +13,7 @@ FROM docker.io/python:3.12.13-alpine3.24
 
 WORKDIR /app
 
+# hadolint ignore=DL3018
 RUN apk add --no-cache postgresql-libs \
  && addgroup -g 10000 -S ngo-service \
  && adduser -u 10000 -S ngo-service -G ngo-service

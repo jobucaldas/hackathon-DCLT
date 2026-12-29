@@ -39,11 +39,13 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: stable
-          cache-dependency-path: donation-service/go.sum
+          cache-dependency-path: donation-service/go.mod
 
       - name: Build
         working-directory: donation-service
-        run: go build ./...
+        run: |
+          go mod tidy
+          go build ./...
 
       - name: Test
         working-directory: donation-service
@@ -85,7 +87,7 @@ jobs:
           exit-code: '0'
 
       - name: Upload Trivy FS SARIF
-        if: always()
+        if: always() && hashFiles('trivy-fs-donation.sarif') != ''
         uses: github/codeql-action/upload-sarif@v4.39.3
         with:
           sarif_file: trivy-fs-donation.sarif
@@ -114,7 +116,7 @@ jobs:
           exit-code: '0'
 
       - name: Upload Trivy Image SARIF
-        if: always()
+        if: always() && hashFiles('trivy-image-donation.sarif') != ''
         uses: github/codeql-action/upload-sarif@v4.39.3
         with:
           sarif_file: trivy-image-donation.sarif
@@ -213,7 +215,7 @@ jobs:
       - name: Run pytest
         working-directory: ${{ matrix.service }}
         run: |
-          pytest || {
+          python -m pytest || {
             rc=$?
             if [ "$rc" -eq 5 ]; then
               echo "No tests collected for ${{ matrix.service }} yet."
@@ -254,7 +256,7 @@ jobs:
           exit-code: '0'
 
       - name: Upload Trivy FS SARIF
-        if: always()
+        if: always() && hashFiles(format('trivy-fs-{0}.sarif', matrix.service)) != ''
         uses: github/codeql-action/upload-sarif@v4.39.3
         with:
           sarif_file: trivy-fs-${{ matrix.service }}.sarif
@@ -283,7 +285,7 @@ jobs:
           exit-code: '0'
 
       - name: Upload Trivy Image SARIF
-        if: always()
+        if: always() && hashFiles(format('trivy-image-{0}.sarif', matrix.service)) != ''
         uses: github/codeql-action/upload-sarif@v4.39.3
         with:
           sarif_file: trivy-image-${{ matrix.service }}.sarif

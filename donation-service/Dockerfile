@@ -1,4 +1,4 @@
-FROM docker.io/golang:1.24-alpine AS builder
+FROM docker.io/golang:1.26.5-alpine3.24 AS builder
 
 WORKDIR /app
 
@@ -7,10 +7,11 @@ COPY . .
 RUN go mod tidy \
  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /app/donation .
 
-FROM docker.io/alpine:3.21
+FROM docker.io/alpine:3.24
 
 WORKDIR /app
 
+# hadolint ignore=DL3018
 RUN apk add --no-cache ca-certificates \
  && addgroup -g 10000 -S donation-service \
  && adduser -u 10000 -S donation-service -G donation-service

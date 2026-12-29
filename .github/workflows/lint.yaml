@@ -24,8 +24,8 @@ jobs:
         uses: azure/setup-kubectl@v5
       - name: Setup kube-linter
         run: |
-          curl -sSL https://github.com/stackrox/kube-linter/releases/latest/download/kube-linter-linux.tar.gz | tar -xz
-          sudo mv kube-linter /usr/local/bin/kube-linter
+          curl -sSL https://github.com/stackrox/kube-linter/releases/latest/download/kube-linter-linux.tar.gz | tar -xz -C /tmp kube-linter
+          sudo mv /tmp/kube-linter /usr/local/bin/kube-linter
       - uses: terraform-linters/setup-tflint@v6
         name: Setup TFLint
         with:
